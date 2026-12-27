@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.pyc
+*.db
+*.csv
+.env
+.DS_Store
+hours.txt
+need.txt
+requirements.txt
