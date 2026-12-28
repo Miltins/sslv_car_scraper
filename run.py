@@ -10,6 +10,7 @@ from storage.db import (
     init_db,
     upsert_listing,
     set_removed,
+    update_listing_statuses,
     get_all_listing_ids,
     get_recent_active_listings,
     get_active_listings_to_refresh,
@@ -57,10 +58,10 @@ BRAND_PATHS_OR_URLS = [
     #"toyota/sell/",
     #"volkswagen/sell/",
     #"volvo/sell/",
-    #"gaz/sell/",
+    "gaz/sell/",
     #"vaz/sell/",
     #"citas markas/sell/",
-    "electric-cars/sell/",
+    #"electric-cars/sell/",
 ]
 
 def normalize_brand_url(path_or_url: str) -> str:
@@ -153,20 +154,28 @@ async def cmd_new(context):
     print("Collecting NEW listing URLs across brands...")
 
     all_new = []
+    seen = {}  # listing_id -> brand lists it was found in
+    complete_brands = set()
     for i, brand_path in enumerate(BRAND_PATHS_OR_URLS, start=1):
         brand_url = normalize_brand_url(brand_path)
         print(f"[{i}/{len(BRAND_PATHS_OR_URLS)}] Brand: {brand_url}")
 
         listings, complete = await get_all_listings_for_brand(page, brand_url)
+        if complete:
+            complete_brands.add(brand_path)
 
         # Keep only the listings we don't have yet
         for it in listings:
             lid = it["listing_id"]
+            seen.setdefault(lid, set()).add(brand_path)
             if lid not in known_ids:
                 known_ids.add(lid)
                 all_new.append(it)
 
     await page.close()
+    counts = update_listing_statuses(seen, complete_brands, BRAND_PATHS_OR_URLS)
+    print(f"Listed: {len(seen)}, newly missing: {counts['missing']}, "
+          f"removed: {counts['removed']}, back again: {counts['returned']}")
     await run_batch(context, all_new, "New listings (all brands)")
 
 
