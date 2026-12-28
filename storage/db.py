@@ -63,6 +63,21 @@ def init_db():
         )
     """)
 
+    # Which brand lists each listing was seen in
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS listing_sources (
+            listing_id TEXT NOT NULL,
+            source TEXT NOT NULL,
+            PRIMARY KEY (listing_id, source)
+        )
+    """)
+
+    # Columns added later, so databases made before them keep working
+    existing = {row[1] for row in cur.execute("PRAGMA table_info(listings)")}
+    for column in ("missing_since", "removed_at"):
+        if column not in existing:
+            cur.execute(f"ALTER TABLE listings ADD COLUMN {column} TEXT")
+
     cur.execute("CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_listings_last_checked ON listings(last_checked_at)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_price_history_listing_seen ON price_history(listing_id, seen_at)")
@@ -242,6 +257,80 @@ def set_removed(listing_id: str):
 
     conn.commit()
     conn.close()
+
+
+def update_listing_statuses(seen: dict, complete_sources: set, all_sources: list):
+    """
+    Compare the brand lists with the database.
+
+    seen:             {listing_id: set of sources it was listed in}
+    complete_sources: sources that were read to the end in this run
+    all_sources:      every source used in this run
+
+    - Listed: last_seen_at is updated. If it was marked removed, it is active again.
+    - Not listed: the first time we only note missing_since, because a listing can
+      slip between two pages while we read. If the next run doesn't find it either,
+      it is marked removed.
+    - A listing is only judged if every list it was seen in was read to the end.
+
+    Returns a dict with the counts.
+    """
+    now = now_iso_minutes()
+    counts = {"returned": 0, "missing": 0, "removed": 0}
+
+    conn = get_connection()
+    cur = conn.cursor()
+
+    try:
+        # Listings saved before listing_sources existed: assume today's lists
+        without_source = cur.execute("""
+            SELECT listing_id FROM listings
+            WHERE listing_id NOT IN (SELECT listing_id FROM listing_sources)
+        """).fetchall()
+        cur.executemany(
+            "INSERT OR IGNORE INTO listing_sources (listing_id, source) VALUES (?,?)",
+            [(row[0], source) for row in without_source for source in all_sources],
+        )
+        cur.executemany(
+            "INSERT OR IGNORE INTO listing_sources (listing_id, source) VALUES (?,?)",
+            [(lid, source) for lid, sources in seen.items() for source in sources],
+        )
+
+        sources_by_id = {}
+        for lid, source in cur.execute("SELECT listing_id, source FROM listing_sources"):
+            sources_by_id.setdefault(lid, set()).add(source)
+
+        rows = cur.execute("SELECT listing_id, status, missing_since FROM listings").fetchall()
+        for lid, status, missing_since in rows:
+            if lid in seen:
+                if status == "removed":
+                    counts["returned"] += 1
+                cur.execute("""
+                    UPDATE listings
+                    SET status = 'active', last_seen_at = ?,
+                        missing_since = NULL, removed_at = NULL
+                    WHERE listing_id = ?
+                """, (now, lid))
+            elif status == "active" and sources_by_id[lid] <= complete_sources:
+                if missing_since is None:
+                    counts["missing"] += 1
+                    cur.execute(
+                        "UPDATE listings SET missing_since = ? WHERE listing_id = ?",
+                        (now, lid),
+                    )
+                else:
+                    counts["removed"] += 1
+                    cur.execute("""
+                        UPDATE listings
+                        SET status = 'removed', removed_at = missing_since
+                        WHERE listing_id = ?
+                    """, (lid,))
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    return counts
 
 
 def get_recent_active_listings(hours: int = 24, limit: int = 500):
