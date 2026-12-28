@@ -157,21 +157,14 @@ async def cmd_new(context):
         brand_url = normalize_brand_url(brand_path)
         print(f"[{i}/{len(BRAND_PATHS_OR_URLS)}] Brand: {brand_url}")
 
-        # IMPORTANT: pass the same known_ids so we stop early on already-known listings
-        new_listings = await get_all_listings_for_brand(
-            page,
-            brand_url,
-            known_ids=known_ids,
-            stop_after_known_streak=10,
-            max_pages=100,
-        )
+        listings, complete = await get_all_listings_for_brand(page, brand_url)
 
-        # Add to global list, update known_ids so later brands stop earlier too
-        for it in new_listings:
-            lid = it.get("listing_id")
-            if lid:
+        # Keep only the listings we don't have yet
+        for it in listings:
+            lid = it["listing_id"]
+            if lid not in known_ids:
                 known_ids.add(lid)
-        all_new.extend(new_listings)
+                all_new.append(it)
 
     await page.close()
     await run_batch(context, all_new, "New listings (all brands)")
